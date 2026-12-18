@@ -276,6 +276,9 @@
     await refreshFromPage();
     const tracks = await videoTracks(await tabState(), signal, status);
     const separate = tracks.length > 1;
+    // Video and audio arrive as separate tracks. They are joined into one MP4 at the end
+    // (see mp4mux.js), for which every part is indexed while it downloads.
+    const join = separate && request.combine !== false;
     const noAudio = !tracks.some(track => track.type === 'audio') ?
       ' No audio track was found, so the file probably has no sound: let the video play a little longer and download again.' : '';
     const names = { video: request.baseName + (separate ? '.video.mp4' : '.mp4'), audio: request.baseName + '.audio.m4a' };
@@ -287,6 +290,7 @@
     for (const track of tracks) {
       track.sink = directory ? await VideoDownloader.fileSink(directory, names[track.type]) :
         VideoDownloader.blobSink(names[track.type], track.type === 'audio' ? 'audio/mp4' : 'video/mp4');
+      if (join) track.scan = VideoMux.collector();
     }
 
     const label = tracks.map(t => t.type + (t.height ? ' ' + t.width + 'x' + t.height : '')).join(' and ') +
@@ -295,39 +299,74 @@
       panel.progress(done / total);
       status('running', note || 'Downloading ' + label + ': ' + done + ' of ' + total + ' parts...', { done, total });
     });
+    // One MP4 from the two tracks. If that doesn't work out, the two files are still there.
+    let combined = null;
+    let whyNot = '';
+    if (join) {
+      status('running', 'Combining video and audio into one file...', {}, true);
+      try {
+        const plan = VideoMux.plan(tracks.map(track => track.scan));
+        combined = await VideoDownloader.combine(files, plan, request.baseName + '.mp4', directory, signal,
+          (done, total) => panel.progress(done / total));
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        whyNot = ' They could not be combined into one file in the browser (' + (e.message || e) + ').';
+      }
+    }
     panel.progress(null);
 
-    const sizes = files.map(f => f.filename + ' (' + VideoDownloader.formatSize(f.size) + ')').join(', ');
-    if (!directory) {
-      for (const file of files) {
-        panel.button('Save ' + file.filename, () => VideoDownloader.saveBlob(file.blob, file.filename));
+    const describe = list => list.map(f => f.filename + ' (' + VideoDownloader.formatSize(f.size) + ')').join(', ');
+    const saveButtons = list => list.forEach(file =>
+      panel.button('Save ' + file.filename, () => VideoDownloader.saveBlob(file.blob, file.filename)));
+    if (combined) {
+      if (!directory) {
+        saveButtons([combined]);
+        // The tracks are still in the browser, in case the combined file gives trouble
+        const both = panel.button('Save as two files instead', () => {
+          both.remove();
+          saveButtons(files);
+          showMuxCommand(panel, tracks, files, request);
+        }, true);
       }
+      return {
+        text: (directory ? 'Saved ' + describe([combined]) + ' in the folder you chose.' :
+          'Downloaded ' + describe([combined]) + '. Use the Save button in the panel on the page to store it.') + noAudio,
+        files: summary([combined]),
+        muxCommand: null
+      };
     }
-    // Built from the actual file names (a folder may already have had files with those names)
-    let muxCommand = null;
-    let muxNote = '';
-    if (separate) {
-      try {
-        const fileOf = type => files[tracks.findIndex(track => track.type === type)].filename;
-        muxCommand = VideoCommands.muxCommand(fileOf('video'), fileOf('audio'), request.baseName + '.mp4',
-          request.commandOptions || {});
-        muxNote = ' To combine video and audio into one file, run the ffmpeg command below in the folder with the files.';
-      } catch (e) {
-        // e.g. an ffmpeg path the chosen terminal can't take; the files themselves are fine
-        muxNote = ' To combine video and audio into one file, use ffmpeg with -map 0:v -map 1:a -c copy. ' +
-          'No command is shown: ' + e.message;
-      }
-    }
-    if (muxCommand) {
-      panel.code(muxCommand);
-      panel.button('Copy ffmpeg command', () => navigator.clipboard.writeText(muxCommand).catch(() => {}), true);
-    }
+
+    if (!directory) saveButtons(files);
+    const mux = separate ? showMuxCommand(panel, tracks, files, request) : { command: null, note: '' };
     return {
-      text: (directory ? 'Saved ' + sizes + ' in the folder you chose.' :
-        'Downloaded ' + sizes + '. Use the Save buttons in the panel on the page to store them.') + muxNote + noAudio,
+      text: (directory ? 'Saved ' + describe(files) + ' in the folder you chose.' :
+        'Downloaded ' + describe(files) + '. Use the Save buttons in the panel on the page to store them.') +
+        whyNot + mux.note + noAudio,
       files: summary(files),
-      muxCommand
+      muxCommand: mux.command
     };
+  }
+
+  // The ffmpeg command that joins the two files, for when they were not joined here. Built
+  // from the actual file names (a folder may already have had files with those names).
+  function showMuxCommand(panel, tracks, files, request) {
+    let command = null;
+    let note;
+    try {
+      const fileOf = type => files[tracks.findIndex(track => track.type === type)].filename;
+      command = VideoCommands.muxCommand(fileOf('video'), fileOf('audio'), request.baseName + '.mp4',
+        request.commandOptions || {});
+      note = ' To combine video and audio into one file, run the ffmpeg command below in the folder with the files.';
+    } catch (e) {
+      // e.g. an ffmpeg path the chosen terminal can't take; the files themselves are fine
+      note = ' To combine video and audio into one file, use ffmpeg with -map 0:v -map 1:a -c copy. ' +
+        'No command is shown: ' + e.message;
+    }
+    if (command) {
+      panel.code(command);
+      panel.button('Copy ffmpeg command', () => navigator.clipboard.writeText(command).catch(() => {}), true);
+    }
+    return { command, note };
   }
 
   function summary(files) {

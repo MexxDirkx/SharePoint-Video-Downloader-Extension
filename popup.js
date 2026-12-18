@@ -31,13 +31,14 @@ document.addEventListener('DOMContentLoaded', function() {
     const saveSettingsBtn = document.getElementById('save-settings');
     const backToMainBtn = document.getElementById('back-to-main');
     const saveModeSelect = document.getElementById('save-mode');
+    const combineCheckbox = document.getElementById('combine');
     const ytdlpPathInput = document.getElementById('yt-dlp-path');
     const ffmpegPathInput = document.getElementById('ffmpeg-path');
     const downloadFolderInput = document.getElementById('download-folder');
     const shellSelect = document.getElementById('shell');
     const cookiesBrowserSelect = document.getElementById('cookies-browser');
 
-    const SETTINGS = ['ytdlpPath', 'ffmpegPath', 'downloadFolder', 'shell', 'cookiesBrowser', 'saveMode'];
+    const SETTINGS = ['ytdlpPath', 'ffmpegPath', 'downloadFolder', 'shell', 'cookiesBrowser', 'saveMode', 'combine'];
     const detectedShell = VideoCommands.detectShell(
       (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform);
     const detectedBrowser = VideoCommands.detectBrowser({
@@ -66,6 +67,7 @@ document.addEventListener('DOMContentLoaded', function() {
       shellSelect.value = result.shell || 'auto';
       cookiesBrowserSelect.value = result.cookiesBrowser || 'none';
       saveModeSelect.value = result.saveMode || 'browser';
+      combineCheckbox.checked = result.combine !== false;
     });
 
     // Settings panel toggle
@@ -86,7 +88,8 @@ document.addEventListener('DOMContentLoaded', function() {
         downloadFolder: downloadFolderInput.value.trim(),
         shell: shellSelect.value,
         cookiesBrowser: cookiesBrowserSelect.value,
-        saveMode: saveModeSelect.value
+        saveMode: saveModeSelect.value,
+        combine: combineCheckbox.checked
       }, function() {
         showStatus('Settings saved!', true);
         settingsPanel.classList.add('hidden');
@@ -213,9 +216,11 @@ document.addEventListener('DOMContentLoaded', function() {
           action: 'downloadVideo',
           item: summary.item,
           baseName: baseName(),
-          // for the command that combines the files, which the page builds once their names are known
+          // for the ffmpeg command that combines the files when the extension itself didn't,
+          // which the page builds once their names are known
           commandOptions: {shell: settings.shell, ffmpegPath: settings.ffmpegPath},
-          saveMode: settings.saveMode
+          saveMode: settings.saveMode,
+          combine: settings.combine
         }, function(response) {
           if(response.error) {
             showStatus(response.error, false, 0);
@@ -436,7 +441,8 @@ document.addEventListener('DOMContentLoaded', function() {
           downloadFolder: result.downloadFolder,
           shell: result.shell && result.shell !== 'auto' ? result.shell : detectedShell,
           cookiesBrowser: result.cookiesBrowser === 'auto' ? detectedBrowser : result.cookiesBrowser || 'none',
-          saveMode: result.saveMode || 'browser'
+          saveMode: result.saveMode || 'browser',
+          combine: result.combine !== false
         });
       });
     }

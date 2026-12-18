@@ -1,7 +1,8 @@
 // downloader.js
 // Downloads a video's tracks segment by segment inside the page (content script), decrypts
-// them when needed, and writes each track to its own file. Shows its progress in a small
-// panel on the page, so it keeps going after the popup closes.
+// them when needed, and writes each track to its own file; combine() then joins the tracks
+// into one MP4 as laid out by mp4mux.js. Shows its progress in a small panel on the page,
+// so it keeps going after the popup closes.
 //
 // The retry policy and the segment pool follow ms-teams-sharepoint-downloader by Brendan
 // Gooden (https://github.com/brendangooden/ms-teams-sharepoint-downloader),
@@ -9,12 +10,17 @@
 (function (root) {
   'use strict';
 
+  const VideoMedia = typeof module !== 'undefined' && module.exports ?
+    require('./media.js') : root.VideoMedia;
+
   const CONCURRENCY = 4;
   const MAX_ATTEMPTS = 8;
   // Parts can arrive out of order; when they are written to a file, no more than this many
   // past the next one to write are fetched, so a part being retried doesn't let the rest
   // pile up in memory.
   const AHEAD = 2 * CONCURRENCY;
+  // combine() copies about this many bytes from the track files per write
+  const COPY_BATCH = 64 * 1024 * 1024;
 
   function cancelled() {
     return Object.assign(new Error('Download cancelled'), { name: 'AbortError' });
@@ -55,6 +61,9 @@
 
   // Keeps a track as a list of Blobs, which Chrome moves out of the page's memory (to disk
   // for large videos). Saved with a download link when finished.
+  // finish() of a sink returns the file: { filename, size, blob or saved: true } plus what
+  // combine() needs: open(), slice(part, offset, length) for a byte range of a part as a
+  // Blob, and remove().
   function blobSink(filename, type) {
     const parts = [];
     let size = 0;
@@ -68,7 +77,14 @@
         size += buffer.byteLength;
       },
       async finish() {
-        return { filename, size, blob: new Blob(parts, { type }) };
+        return {
+          filename,
+          size,
+          blob: new Blob(parts, { type }),
+          async open() {},
+          slice: (part, offset, length) => parts[part].slice(offset, offset + length),
+          async remove() {}
+        };
       },
       abort() {
         parts.length = 0;
@@ -100,6 +116,7 @@
     const handle = await directory.getFileHandle(filename, { create: true });
     const writable = await handle.createWritable();
     const pending = new Map();
+    const starts = []; // where each part begins in the file
     let waiting = [];
     let next = 0;
     let size = 0;
@@ -122,6 +139,7 @@
         writing = writing.then(async () => {
           while (pending.has(next)) {
             const data = pending.get(next);
+            starts[next] = size;
             pending.delete(next++);
             await writable.write(data);
             size += data.byteLength;
@@ -133,7 +151,18 @@
       async finish() {
         await writing;
         await writable.close();
-        return { filename, size, saved: true };
+        let file = null;
+        return {
+          filename,
+          size,
+          saved: true,
+          async open() {
+            file = await handle.getFile();
+            if (file.size !== size) throw new Error(filename + ' changed after it was written');
+          },
+          slice: (part, offset, length) => file.slice(starts[part] + offset, starts[part] + offset + length),
+          remove: () => directory.removeEntry(filename).catch(() => {})
+        };
       },
       async abort() {
         aborted = true;
@@ -158,10 +187,12 @@
   // HTML error page served with status 200, is not video.
   const FIRST_BOXES = ['ftyp', 'styp', 'moof', 'sidx', 'emsg', 'prft', 'moov', 'mdat', 'free', 'skip', 'uuid'];
 
-  // Download every track: [{ type, initUrl, segments, requestInit, encryption, key, iv, sink }].
+  // Download every track: [{ type, initUrl, segments, requestInit, encryption, key, iv, sink, scan }].
   // encryption: 'always' (decrypt every part with key/iv), 'detect' (decrypt only if the
   // first part is not a plain MP4 header) or 'none'. onProgress(done, total, note) reports
   // progress. Each track's first part is fetched before the rest so 'detect' can decide.
+  // scan, if given, is a VideoMux.collector() that gets to see every part (decrypted), to
+  // index it for combine().
   async function downloadTracks(tracks, signal, onProgress) {
     const firsts = [];
     const jobs = [];
@@ -200,6 +231,7 @@
           ' after decryption (wrong key?)' : ' (the server sent something else, such as an error page)') + '.');
       }
       if (signal.aborted) throw cancelled();
+      if (track.scan) track.scan.add(job.index, buffer);
       await track.sink.put(job.index, buffer);
       onProgress(++done, total, '');
     }
@@ -232,6 +264,60 @@
     const files = [];
     for (const track of tracks) files.push(await track.sink.finish());
     return files;
+  }
+
+  // Join downloaded tracks into one MP4. files are the tracks' files from downloadTracks,
+  // plan is VideoMux.plan() for the same tracks: a new header plus the byte ranges of the
+  // parts that follow it. The samples are not read into memory:
+  //  - without a directory, the result is a Blob made of the header and slices of the
+  //    parts' Blobs, which only refer to data the browser already holds;
+  //  - with a directory, the ranges are copied from the track files into a new file, and
+  //    the track files are removed once that file is complete.
+  // If this throws, the tracks' own files are untouched (unless the user cancelled).
+  async function combine(files, plan, filename, directory, signal, onProgress) {
+    if (!directory) {
+      const blob = new Blob([plan.header].concat(plan.pieces.map(piece =>
+        files[piece.track].slice(piece.part, piece.offset, piece.size))), { type: 'video/mp4' });
+      if (blob.size !== plan.size) throw new Error('the combined file has an unexpected size');
+      return { filename, size: blob.size, blob };
+    }
+
+    for (const file of files) await file.open();
+    const name = await freeName(directory, filename);
+    const handle = await directory.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    try {
+      await writable.write(plan.header);
+      let written = plan.header.length;
+      let batch = [];
+      let batchSize = 0;
+      for (let i = 0; i < plan.pieces.length; i++) {
+        const piece = plan.pieces[i];
+        batch.push(files[piece.track].slice(piece.part, piece.offset, piece.size));
+        batchSize += piece.size;
+        if (batchSize < COPY_BATCH && i < plan.pieces.length - 1) continue;
+        if (signal.aborted) throw cancelled();
+        await writable.write(new Blob(batch));
+        written += batchSize;
+        batch = [];
+        batchSize = 0;
+        if (onProgress) onProgress(written, plan.size);
+      }
+      if (signal.aborted) throw cancelled();
+      await writable.close();
+      if ((await handle.getFile()).size !== plan.size) throw new Error('the combined file has an unexpected size');
+    } catch (e) {
+      await writable.abort().catch(() => {});
+      await directory.removeEntry(name).catch(() => {});
+      if (signal.aborted) {
+        // Cancelled: like a cancelled download, leave nothing behind
+        for (const file of files) await file.remove();
+        throw cancelled();
+      }
+      throw e;
+    }
+    for (const file of files) await file.remove();
+    return { filename: name, size: plan.size, saved: true };
   }
 
   function importKey(bytes) {
@@ -352,9 +438,10 @@
     };
   }
 
-  root.VideoDownloader = {
+  const api = {
     fetchWithRetry,
     downloadTracks,
+    combine,
     importKey,
     blobSink,
     fileSink,
@@ -362,4 +449,10 @@
     formatSize,
     createPanel
   };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  } else {
+    root.VideoDownloader = api;
+  }
 })(this);
