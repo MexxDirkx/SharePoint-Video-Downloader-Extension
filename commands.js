@@ -16,15 +16,39 @@
 
   // Turn a page title into an .mp4 filename. Besides the characters Windows forbids, this
   // replaces "%" (expanded by cmd.exe and by yt-dlp's output template), "!" and "^" (special in
-  // cmd.exe with delayed expansion) and control characters.
+  // cmd.exe with delayed expansion) and control characters. It also
+  //  - drops the invisible characters that change the direction of text, with which a name
+  //    can be made to read as another one ("...gpj.exe" shown as "...exe.jpg");
+  //  - keeps the name under MAX_NAME_BYTES bytes of UTF-8. File systems allow 255 bytes
+  //    (Linux) or 255 UTF-16 units (Windows, macOS) per name, and ".video.mp4", a number
+  //    like " (12)" and the browser's ".crswap" for a file being written come on top;
+  //  - puts "_" before names Windows reserves for devices, whatever their extension.
+  const MAX_NAME_BYTES = 180;
+  const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+  function capBytes(text, max) {
+    let bytes = 0;
+    let kept = '';
+    for (const character of text) { // by code point, so no character is cut in half
+      const code = character.codePointAt(0);
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      if (bytes > max) break;
+      kept += character;
+    }
+    return kept;
+  }
+
   function sanitizeFilename(filename) {
     if (!filename) return '';
-    let sanitized = filename.trim().replace(/[\u0000-\u001f<>:"/\\|?*%!^]/g, '_');
+    const sanitized = String(filename).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim()
+      .replace(/[\u0000-\u001f<>:"/\\|?*%!^]/g, '_');
     if (!sanitized) return '';
-    if (!sanitized.toLowerCase().endsWith('.mp4')) {
-      sanitized += '.mp4';
-    }
-    return sanitized;
+    const hasExtension = sanitized.toLowerCase().endsWith('.mp4');
+    let base = hasExtension ? sanitized.slice(0, -4) : sanitized;
+    const extension = hasExtension ? sanitized.slice(-4) : '.mp4';
+    base = capBytes(base, MAX_NAME_BYTES).trim();
+    if (DEVICE_NAME.test(base)) base = '_' + base;
+    return base + extension;
   }
 
   // Shells the commands can be formatted for.

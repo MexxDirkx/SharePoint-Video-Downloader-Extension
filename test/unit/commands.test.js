@@ -36,6 +36,28 @@ test('sanitizeFilename replaces what Windows, cmd and yt-dlp templates can\'t ta
   assert.equal(VideoCommands.sanitizeFilename(null), '');
 });
 
+test('sanitizeFilename: long names, device names and direction marks', () => {
+  // at most 180 bytes of UTF-8 before the extension, so ".video.mp4" and " (1)" still fit
+  // in the 255 a file system allows
+  assert.equal(VideoCommands.sanitizeFilename('a'.repeat(300)), 'a'.repeat(180) + '.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('a'.repeat(300) + '.mp4'), 'a'.repeat(180) + '.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('\u4f1a'.repeat(100)), '\u4f1a'.repeat(60) + '.mp4', 'three bytes each');
+  assert.equal(VideoCommands.sanitizeFilename('a'.repeat(178) + '\ud83d\ude00\ud83d\ude00'), 'a'.repeat(178) + '.mp4', 'no half character');
+  assert.equal(VideoCommands.sanitizeFilename('a'.repeat(179) + ' b'), 'a'.repeat(179) + '.mp4', 'no space before the extension');
+  assert.equal(VideoCommands.sanitizeFilename('short name'), 'short name.mp4');
+  // names Windows keeps for devices, whatever follows the first dot
+  assert.equal(VideoCommands.sanitizeFilename('CON'), '_CON.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('nul.mp4'), '_nul.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('Com1.backup'), '_Com1.backup.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('LPT9'), '_LPT9.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('console'), 'console.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('COM10'), 'COM10.mp4');
+  // right-to-left override and its relatives: "ab<RLO>gpj.exe" is displayed as "abexe.jpg"
+  assert.equal(VideoCommands.sanitizeFilename('ab\u202egpj.exe'), 'abgpj.exe.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('\u2066a\u2069\u200f\u200e\u061cb'), 'ab.mp4');
+  assert.equal(VideoCommands.sanitizeFilename('\u202e\u202d'), '');
+});
+
 test('isManifestUrl accepts only https *.svc.ms videomanifest URLs in normal form', () => {
   assert.equal(VideoCommands.isManifestUrl(URL_REAL), true);
   assert.equal(VideoCommands.isManifestUrl(URL_PLAIN), true);

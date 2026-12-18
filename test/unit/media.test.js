@@ -446,6 +446,10 @@ test('fileBaseName', () => {
   assert.equal(VideoMedia.fileBaseName(''), 'video');
   assert.equal(VideoMedia.fileBaseName(null), 'video');
   assert.equal(VideoMedia.fileBaseName('notes.v2'), 'notes.v2');
+  assert.equal(VideoMedia.fileBaseName('.mp4'), 'video');
+  assert.equal(VideoMedia.fileBaseName('\u202e'), 'video', 'nothing visible is no name');
+  assert.equal(VideoMedia.fileBaseName('a'.repeat(300)).length, 180);
+  assert.equal(VideoMedia.fileBaseName('CON'), '_CON');
 });
 
 // ---- tab state

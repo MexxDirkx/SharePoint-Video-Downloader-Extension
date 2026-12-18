@@ -444,7 +444,7 @@
   // Filename base (no extension) from a video title.
   function fileBaseName(title) {
     const name = String(title || '').trim().replace(/\.(mp4|m4v|mov|mkv|webm|avi|wmv)$/i, '');
-    return VideoCommands.sanitizeFilename(name || 'video').replace(/\.mp4$/i, '');
+    return (VideoCommands.sanitizeFilename(name) || 'video.mp4').replace(/\.mp4$/i, '') || 'video';
   }
 
   // ---------------------------------------------------------------------------------------
