@@ -471,6 +471,15 @@ function frame(overrides) {
   return Object.assign({ url: 'https://contoso.sharepoint.com/sites/team/_layouts/15/stream.aspx', startedAt: 100 }, overrides);
 }
 
+test('isSharePointHost: where the sign-in token may go', () => {
+  for (const host of ['contoso.sharepoint.com', 'contoso-my.sharepoint.com', 'contoso.sharepoint.com.mcas.ms', 'agency.sharepoint.us', 'unit.sharepoint-mil.us', 'CONTOSO.SharePoint.com']) {
+    assert.equal(VideoMedia.isSharePointHost(host), true, host);
+  }
+  for (const host of ['teams.microsoft.com', 'teams.cloud.microsoft', 'westeurope1-mediap.svc.ms', 'sharepoint.com', 'contoso.sharepoint.com.example.org', 'notsharepoint.com', '', undefined]) {
+    assert.equal(VideoMedia.isSharePointHost(host), false, String(host));
+  }
+});
+
 test('summarizeTab: nothing captured', () => {
   assert.deepEqual(VideoMedia.summarizeTab(null), { video: null, item: null, pageFrameId: null, transcriptFrameId: null, hasTranscripts: undefined, title: null });
   const summary = VideoMedia.summarizeTab({ frames: { 0: frame({ fileInfo: { displayName: 'Talk', name: 'talk.mp4', hasTranscripts: false } }) }, net: {} });

@@ -203,7 +203,9 @@
     let found = captured.transcript && captured.transcript.item === item ? captured.transcript : null;
     if (!found) {
       const headers = { Accept: 'application/json' };
-      if (captured.bearer) headers.Authorization = captured.bearer;
+      // The sign-in token was captured from a request to SharePoint, so it only goes to a
+      // SharePoint site: this frame can also be a Teams page.
+      if (captured.bearer && VideoMedia.isSharePointHost(location.hostname)) headers.Authorization = captured.bearer;
       let status = 0;
       for (const url of VideoMedia.transcriptMetadataUrls(location.origin, context)) {
         const response = await fetch(url, { credentials: 'include', headers });

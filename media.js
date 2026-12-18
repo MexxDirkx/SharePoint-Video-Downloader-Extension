@@ -456,6 +456,10 @@
 
   const SHAREPOINT_HOST = /(\.sharepoint\.com|\.sharepoint\.com\.mcas\.ms|\.sharepoint\.us|\.sharepoint-mil\.us)$/i;
 
+  function isSharePointHost(hostname) {
+    return SHAREPOINT_HOST.test(hostname || '');
+  }
+
   // A manifest capture with a well-formed URL and token, or null.
   function cleanManifest(manifest) {
     if (!manifest || !VideoCommands.isManifestUrl(manifest.url)) return null;
@@ -578,6 +582,7 @@
     originalFileUrls,
     looksLikeVideo,
     fileBaseName,
+    isSharePointHost,
     cleanFrame,
     itemKey,
     summarizeTab
