@@ -269,9 +269,10 @@ test('a film starts with its first frame: what no track shows is not kept as an 
   const sound = (time, duration) => [audioInit(), mp4.fragment({ sequence: 1, time, label: 'a', runs: [{ samples: [{ size: 3, duration }] }] })];
 
   // Frames are shown 80 late and no edit list takes that off. With sound from the start,
-  // the picture stays 80 late, as in the stream.
+  // the picture stays 80 late, as in the stream: a pause of 80, then the track from the
+  // point where its first frame is shown.
   let [v, a] = combine([[videoInit(), mp4.fragment(Object.assign({ time: 0 }, frames))], sound(0, 9600)]).movie.tracks;
-  assert.deepEqual([v.edits, a.edits], [[], []]);
+  assert.deepEqual([v.edits, a.edits], [[[80, -1], [120, 80]], []]);
   assert.equal(v.samples[0].pts, 80);
 
   // The sound starts 80 in as well: nothing is shown before, so both start at once
@@ -282,6 +283,50 @@ test('a film starts with its first frame: what no track shows is not kept as an 
   [v, a] = combine([[videoInit({ edits: [[0, 80]] }), mp4.fragment(Object.assign({ time: 500000 }, frames))], sound(500 * 48000, 9600)]).movie.tracks;
   assert.deepEqual([v.edits, a.edits], [[[120, 80]], []]);
   assert.deepEqual([v.samples[0].dts, a.samples[0].dts], [0, 0]);
+});
+
+test('a later track with frames shown late: the pause ends where its first frame is shown', () => {
+  // The picture starts half a second after the sound, and its frames are shown 80 later
+  // than they are stored. ffmpeg's reader puts a track's first frame at the end of the
+  // pause, so the track has to begin at that frame (80), not at what is stored first (0).
+  const frames = { sequence: 1, label: 'v', runs: [{ samples: [
+    { size: 3, duration: 40, offset: 80 }, { size: 3, duration: 40, offset: 120 }, { size: 3, duration: 40, offset: 40 }] }] };
+  const sound = [audioInit(), mp4.fragment({ sequence: 1, time: 500 * 48000, label: 'a', runs: [{ samples: [{ size: 3, duration: 48000 }] }] })];
+
+  // the header's edit list was made for the start of the recording
+  let [v, a] = combine([[videoInit({ edits: [[0, 80]] }), mp4.fragment(Object.assign({ time: 500500 }, frames))], sound]).movie.tracks;
+  assert.deepEqual([v.edits, a.edits], [[[500, -1], [120, 80]], []]);
+  // no edit list in the header: the frames are another 80 late
+  [v, a] = combine([[videoInit(), mp4.fragment(Object.assign({ time: 500500 }, frames))], sound]).movie.tracks;
+  assert.deepEqual([v.edits, a.edits], [[[580, -1], [120, 80]], []]);
+});
+
+test('ffprobe keeps picture and sound in step for a stream cut from the middle', { skip: !hasFfprobe && 'ffprobe is not installed' }, () => {
+  // The fixture from its second segment on: the sound then starts a few milliseconds
+  // before the picture, whose frames (B-frames) are shown later than they are stored
+  const { file, movie } = combine([trackParts(0, 3).filter((part, i) => i !== 1), trackParts(1, 3).filter((part, i) => i !== 1)]);
+  assert.equal(movie.tracks[0].edits.length, 2, 'the video waits for the audio');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'spvd-'));
+  try {
+    const output = path.join(directory, 'out.mp4');
+    fs.writeFileSync(output, file);
+    const json = JSON.parse(spawnSync('ffprobe', ['-v', 'error', '-show_entries',
+      'stream=index:packet=stream_index,pts,data_hash', '-show_data_hash', 'md5',
+      '-of', 'json', output], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout);
+    // How much earlier each packet is than in the whole stream, in seconds
+    const shifts = ['video', 'audio'].map((type, index) => {
+      const whole = new Map(ORACLE[type].packets.map(packet => [packet[4], packet[0]]));
+      const found = json.packets.filter(p => p.stream_index === index).map(p => [p.pts, whole.get(p.data_hash.replace(/^MD5:/, ''))])
+        .filter(([, pts]) => pts !== undefined).map(([pts, before]) => (before - pts) / ORACLE[type].timescale);
+      assert.ok(found.length > 40, type + ' packets found in the whole stream');
+      assert.ok(Math.max(...found) - Math.min(...found) < 1e-9, 'all ' + type + ' packets moved by the same time');
+      return found[0];
+    });
+    assert.ok(shifts[0] > 0.9, 'a second was cut off');
+    assert.ok(Math.abs(shifts[0] - shifts[1]) < 0.001, 'video moved by ' + shifts[0] + ' s, audio by ' + shifts[1] + ' s');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('edit lists of the tracks are kept: frames shown late, and a pause before a track', () => {

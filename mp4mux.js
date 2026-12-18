@@ -689,12 +689,15 @@
     let movieDuration = 0;
     tracks.forEach((track, i) => {
       const layout = layouts[i];
-      // More to drop than the track waits: the rest is the time by which its frames are
-      // shown later than they are stored
-      const extra = Math.max(0, Math.round((common - leads[i]) * track.init.timescale));
-      layout.skip = skips[i] + extra;
+      // Playback of a track begins at the point where its first shown frame starts (or
+      // further on, if its header leaves more out), after a pause for as long as that is
+      // later than the earliest track. Beginning before the first shown frame would say the
+      // same by the rules of the format, but players built on ffmpeg's reader show a
+      // track's first frame at the end of the pause whatever comes before it, and would
+      // then run that track early (by two frames for video with B-frames).
+      layout.skip = Math.max(skips[i], track.first || 0);
       if (layout.skip >= track.end) throw muxError('a track starts after its own end');
-      layout.delay = Math.max(0, Math.round((leads[i] - common) * MOVIE_TIMESCALE));
+      layout.delay = Math.max(0, Math.round((shownAt[i] - common) * MOVIE_TIMESCALE));
       layout.shown = Math.round((track.end - layout.skip) / track.init.timescale * MOVIE_TIMESCALE);
       layout.duration = layout.delay + layout.shown;
       movieDuration = Math.max(movieDuration, layout.duration);
