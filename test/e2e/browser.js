@@ -159,6 +159,39 @@ async function launch(options) {
     return { filename: download.suggestedFilename(), file, bytes: () => fs.readFileSync(file) };
   }
 
+  // Play an MP4 file in a <video> element to its end. Returns what the player made of it,
+  // { error } when it could not play it, or null when this browser has no H.264 and AAC.
+  async function play(bytes) {
+    const page = await context.newPage();
+    try {
+      return await page.evaluate(async base64 => {
+        const video = document.createElement('video');
+        if (!video.canPlayType('video/mp4; codecs="avc1.64000c, mp4a.40.2"')) return null;
+        video.muted = true;
+        document.body.appendChild(video);
+        video.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: 'video/mp4' }));
+        const until = event => new Promise((resolve, reject) => {
+          video.addEventListener(event, resolve, { once: true });
+          video.addEventListener('error', () => reject(new Error(video.error ? video.error.message : 'media error')), { once: true });
+          setTimeout(() => reject(new Error('no "' + event + '" after a minute, at ' + video.currentTime + ' s')), 60000);
+        });
+        try {
+          await until('loadedmetadata');
+          const ended = until('ended');
+          await video.play();
+          await ended;
+        } catch (e) {
+          return { error: e.message };
+        }
+        return { duration: video.duration, width: video.videoWidth, height: video.videoHeight, ended: video.ended,
+          frames: video.getVideoPlaybackQuality().totalVideoFrames, videoBytes: video.webkitVideoDecodedByteCount,
+          audioBytes: video.webkitAudioDecodedByteCount };
+      }, bytes.toString('base64'));
+    } finally {
+      await page.close();
+    }
+  }
+
   // Memory of the browser and all its processes together, in bytes: the proportional set
   // size, which counts shared pages once. Linux only; null elsewhere.
   function memory() {
@@ -187,6 +220,7 @@ async function launch(options) {
     openPopup,
     panel,
     saved,
+    play,
     memory,
     async close() {
       await context.close().catch(() => {});

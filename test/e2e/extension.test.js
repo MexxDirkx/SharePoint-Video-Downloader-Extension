@@ -114,6 +114,12 @@ test('view-only video with an encrypted manifest stream: one MP4', { skip }, asy
   const file = await b.saved(page, () => panel.click('Save Encrypted_ weekly sync.mp4'));
   assert.equal(file.filename, 'Encrypted_ weekly sync.mp4');
   checkCombined(file.bytes());
+  // and the browser's own player plays it to the end, picture and sound
+  const played = await b.play(file.bytes());
+  if (played) {
+    assert.deepEqual([played.error, played.duration, played.width, played.height, played.ended, played.frames], [undefined, 3, 160, 90, true, 75]);
+    assert.ok(played.videoBytes > 0 && played.audioBytes > 0, 'both tracks were decoded');
+  }
 
   // The best streams were chosen (the others don't exist on the server), with the token
   // for the media service and the cookie for SharePoint
