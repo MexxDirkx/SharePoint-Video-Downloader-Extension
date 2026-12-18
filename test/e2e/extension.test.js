@@ -262,6 +262,18 @@ test('transcript as SRT and WebVTT', { skip }, async () => {
   assert.equal(await other.popup.getAttribute('#download-srt', 'title'), 'This video has no transcript');
 });
 
+test('a connection lost in the middle of a part: the part is fetched again and the file is whole', { skip }, async () => {
+  const { page, popup } = await open('Encrypted.mp4', /Video found/);
+  const part = /01SEA\/dash\/video\/2\.m4s/;
+  const before = b.server.requests.filter(request => part.test(request)).length;
+  b.server.drops.push({ pattern: part, times: 1 });
+  await download(popup, /^Downloaded Encrypted_ weekly sync\.mp4 /);
+  assert.equal(b.server.drops[b.server.drops.length - 1].times, 0, 'the connection was cut once');
+  assert.equal(b.server.requests.filter(request => part.test(request)).length - before, 2, 'the part was asked for twice');
+  const panel = await b.panel(page);
+  checkCombined((await b.saved(page, () => panel.click('Save Encrypted_ weekly sync.mp4'))).bytes());
+});
+
 test('a download can be cancelled, and started again', { skip }, async () => {
   const { page, popup } = await open('Encrypted.mp4', /Video found/);
   await page.route('**/dash/video/2.m4s*', route => setTimeout(() => route.continue(), 3000));

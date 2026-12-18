@@ -11,6 +11,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const VideoDownloader = require('../../downloader.js');
+const VideoMedia = require('../../media.js');
 const VideoMux = require('../../mp4mux.js');
 const mp4 = require('../helpers/mp4.js');
 const stream = require('../helpers/stream.js');
@@ -20,6 +21,8 @@ const stream = require('../helpers/stream.js');
 //   /sea/<file>        the part encrypted with stream.KEY and stream.IV
 //   /busy/<n>/<file>   HTTP 503 for the first n requests of that URL, then the part (encrypted)
 //   /slow/<file>       the encrypted part after 150 ms
+//   /drop/<n>/<file>   for the first n requests of that URL, the headers and half of the
+//                      encrypted part, then the connection is cut; after that the part
 //   /html/<file>       an error page with status 200
 //   anything else      404
 const seen = new Map();
@@ -46,6 +49,13 @@ function handle(request, response) {
   if (kind === 'slow') return setTimeout(() => send(200, stream.encrypt(part)), 150);
   if (kind === 'html') return send(200, Buffer.from('<!DOCTYPE html><html><body>Sign in</body></html>'), 'text/html');
   if (kind === 'busy') return count <= Number(rest[0]) ? send(503, Buffer.from('busy'), 'text/plain') : send(200, stream.encrypt(part));
+  if (kind === 'drop') {
+    const body = stream.encrypt(part);
+    if (count > Number(rest[0])) return send(200, body);
+    response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': body.length });
+    response.write(body.subarray(0, body.length >> 1));
+    return setTimeout(() => response.socket.destroy(), 20);
+  }
   return send(404, Buffer.from('not found'), 'text/plain');
 }
 
@@ -164,6 +174,46 @@ test('a part that is not there fails the download; a busy server is tried again'
   assert.ok((await bytes(file.blob)).equals(plainTrack('audio')));
   assert.equal(notes.length, 3, 'each of the three segments was retried once');
   assert.match(notes[0], /The server is busy \(HTTP 503\), retrying in 1s/);
+});
+
+test('a connection that drops in the middle of a part is tried again', async () => {
+  const dropped = await track('video', { kind: 'sea', segmentKind: 'drop/1' });
+  const notes = [];
+  const [file] = await VideoDownloader.downloadTracks([dropped], live(), (done, total, note) => note && notes.push(note));
+  assert.ok((await bytes(file.blob)).equals(plainTrack('video')), 'the whole track, nothing twice or missing');
+  assert.equal(notes.length, 3, 'each of the three segments was retried once');
+  assert.match(notes[0], /^The connection was interrupted, retrying in 1s\.\.\.$/);
+  for (const url of dropped.segments) assert.equal(seen.get(new URL(url).pathname), 2);
+});
+
+test('a connection that keeps dropping fails the download with a plain message', async () => {
+  // eight attempts per part, without the waiting in between
+  const retryDelayMs = VideoMedia.retryDelayMs;
+  VideoMedia.retryDelayMs = () => 1;
+  try {
+    const directory = new stream.MemoryDirectory();
+    const sink = await VideoDownloader.fileSink(directory, 'video.mp4');
+    const dropped = await track('video', { kind: 'sea', segmentKind: 'drop/99', sink });
+    await assert.rejects(VideoDownloader.downloadTracks([dropped], live(), quiet), error => {
+      assert.match(error.message, /^Downloading part \d of the video failed: the connection to the server was lost and 8 attempts did not get the part \(.+\)\. Check your internet connection and download again\.$/);
+      return true;
+    });
+    assert.ok(dropped.segments.some(url => seen.get(new URL(url).pathname) === 8), 'eight attempts');
+    assert.deepEqual(directory.names(), [], 'nothing half-written is left');
+  } finally {
+    VideoMedia.retryDelayMs = retryDelayMs;
+  }
+});
+
+test('fetchBuffer reads the body; fetchWithRetry leaves it to the caller', async () => {
+  const names = stream.partNames(0);
+  const { response, buffer } = await VideoDownloader.fetchBuffer(origin + '/plain/' + names[0], {}, live(), quiet);
+  assert.equal(response.status, 200);
+  assert.ok(Buffer.from(buffer).equals(stream.read(names[0])));
+  const missing = await VideoDownloader.fetchBuffer(origin + '/nothing/here', {}, live(), quiet);
+  assert.deepEqual([missing.response.status, missing.buffer], [404, null]);
+  const plain = await VideoDownloader.fetchWithRetry(origin + '/plain/' + names[0], {}, live(), quiet);
+  assert.equal((await plain.arrayBuffer()).byteLength, stream.read(names[0]).length);
 });
 
 test('cancelling stops the download with an AbortError and leaves no file', async () => {

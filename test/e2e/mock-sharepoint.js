@@ -135,13 +135,16 @@ function certificate(directory) {
 }
 
 // options: { bigMegabytes, extensionFiles (folder with the extension, for /ext/ on the tenant) }
-// Returns { port, close(), requests: [...], failures: [...] }
+// Returns { port, close(), requests: [...], failures: [...], drops: [...] }
+// drops: push { pattern, times } to make the server cut the connection halfway through the
+// body of the next `times` video parts whose path matches the pattern.
 async function start(options) {
   const o = Object.assign({ bigMegabytes: 8 }, options);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'spvd-mock-'));
   const layout = bigLayout(o.bigMegabytes);
   const requests = [];
   const failures = [];
+  const drops = [];
 
   const byItem = item => Object.keys(CASES).map(name => Object.assign({ name }, CASES[name])).find(c => c.item === item);
 
@@ -244,7 +247,15 @@ async function start(options) {
       failures.push(status + ' ' + why + ': ' + request.method + ' ' + host + request.url);
       send(status, JSON.stringify({ error: { code: why } }), { 'Content-Type': 'application/json' });
     };
-    const video = (data, extra) => send(200, data, Object.assign({ 'Content-Type': 'video/mp4' }, extra));
+    const video = (data, extra) => {
+      const drop = drops.find(candidate => candidate.times > 0 && candidate.pattern.test(pathname));
+      if (!drop) return send(200, data, Object.assign({ 'Content-Type': 'video/mp4' }, extra));
+      // a connection that is lost while the part is on its way
+      drop.times--;
+      response.writeHead(200, Object.assign({ 'Content-Type': 'video/mp4', 'Content-Length': data.length, 'Cache-Control': 'no-store' }, extra));
+      response.write(data.subarray(0, data.length >> 1));
+      setTimeout(() => response.socket.destroy(), 50);
+    };
     const signedIn = (request.headers.cookie || '').includes(COOKIE);
 
     if (host === MEDIA) {
@@ -351,6 +362,7 @@ async function start(options) {
     port: server.address().port,
     requests,
     failures,
+    drops,
     layout,
     async close() {
       server.closeAllConnections();

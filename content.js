@@ -513,9 +513,17 @@
 
   // DASH-SEA: one AES-128 key per track, from the key URL in the manifest.
   async function seaKey(encryption, token, signal) {
-    const response = await VideoDownloader.fetchWithRetry(encryption.keyUrl, requestInit(encryption.keyUrl, token), signal, () => {});
+    let fetched;
+    try {
+      fetched = await VideoDownloader.fetchBuffer(encryption.keyUrl, requestInit(encryption.keyUrl, token), signal, () => {});
+    } catch (e) {
+      if (!e.network) throw e;
+      throw new Error('Getting the decryption key failed: the connection to the server was lost (' + (e.message || e) +
+        '). Check your internet connection and download again.');
+    }
+    const { response, buffer } = fetched;
     if (!response.ok) throw new Error('Getting the decryption key failed: HTTP ' + response.status);
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const bytes = new Uint8Array(buffer);
     if (bytes.length !== 16) throw new Error('The decryption key has an unexpected size.');
     return { key: await VideoDownloader.importKey(bytes), iv: new Uint8Array(encryption.iv) };
   }

@@ -37,26 +37,47 @@
     });
   }
 
-  // fetch() that retries timeouts, throttling and server errors, honouring Retry-After.
-  async function fetchWithRetry(url, init, signal, onRetry) {
+  // fetch() that retries timeouts, throttling, server errors and lost connections,
+  // honouring Retry-After. With wholeBody the body of a successful response is read here
+  // too, so a connection that drops halfway through it is retried like one that never
+  // answered. onRetry(reason, delay) is told about each retry; reason is 'HTTP <status>'
+  // or NETWORK. Returns { response, buffer }; buffer is null unless the body was read.
+  // A request that keeps failing without an answer throws an error with network: true.
+  const NETWORK = 'a network error';
+  async function request(url, init, signal, onRetry, wholeBody) {
     for (let attempt = 1; ; attempt++) {
       let response = null;
+      let buffer = null;
       let error = null;
       try {
         response = await fetch(url, Object.assign({ signal }, init));
+        if (wholeBody && response.ok) buffer = await response.arrayBuffer();
       } catch (e) {
         if (signal.aborted) throw cancelled();
+        // Not a matter of the connection: the part doesn't fit in memory
+        if (e instanceof RangeError) throw e;
         error = e;
       }
-      if (response && !VideoMedia.isRetriableStatus(response.status)) return response;
+      if (!error && !VideoMedia.isRetriableStatus(response.status)) return { response, buffer };
       if (attempt >= MAX_ATTEMPTS) {
-        if (response) return response;
-        throw error;
+        if (!error) return { response, buffer };
+        throw Object.assign(error, { network: true });
       }
-      const delay = VideoMedia.retryDelayMs(attempt, response && response.headers.get('Retry-After'));
-      onRetry(response ? 'HTTP ' + response.status : 'a network error', delay);
+      const delay = VideoMedia.retryDelayMs(attempt, error ? null : response.headers.get('Retry-After'));
+      onRetry(error ? NETWORK : 'HTTP ' + response.status, delay);
       await sleep(delay, signal);
     }
+  }
+
+  // The response, once it is not one worth retrying (or the last attempt was made).
+  async function fetchWithRetry(url, init, signal, onRetry) {
+    return (await request(url, init, signal, onRetry, false)).response;
+  }
+
+  // The same, with the whole body read: { response, buffer }. buffer is null when the
+  // response is not ok.
+  function fetchBuffer(url, init, signal, onRetry) {
+    return request(url, init, signal, onRetry, true);
   }
 
   // Keeps a track as a list of Blobs, which Chrome moves out of the page's memory (to disk
@@ -193,7 +214,13 @@
   // progress. Each track's first part is fetched before the rest so 'detect' can decide.
   // scan, if given, is a VideoMux.collector() that gets to see every part (decrypted), to
   // index it for combine().
-  async function downloadTracks(tracks, signal, onProgress) {
+  async function downloadTracks(tracks, userSignal, onProgress) {
+    // Stops the requests still under way when the user cancels or one part has failed
+    const stop = new AbortController();
+    const signal = stop.signal;
+    const onCancel = () => stop.abort();
+    if (userSignal.aborted) stop.abort();
+    else userSignal.addEventListener('abort', onCancel, { once: true });
     const firsts = [];
     const jobs = [];
     for (const track of tracks) {
@@ -203,16 +230,25 @@
     const total = firsts.length + jobs.length;
     let done = 0;
     const onRetry = (reason, delay) => onProgress(done, total,
-      'The server is busy (' + reason + '), retrying in ' + Math.round(delay / 1000) + 's...');
+      (reason === NETWORK ? 'The connection was interrupted' : 'The server is busy (' + reason + ')') +
+      ', retrying in ' + Math.round(delay / 1000) + 's...');
 
     async function fetchPart(job) {
-      const response = await fetchWithRetry(job.url, job.track.requestInit || { credentials: 'include' }, signal, onRetry);
+      const failed = 'Downloading part ' + (job.index + 1) + ' of the ' + job.track.type + ' failed: ';
+      let fetched;
+      try {
+        fetched = await fetchBuffer(job.url, job.track.requestInit || { credentials: 'include' }, signal, onRetry);
+      } catch (e) {
+        if (!e.network) throw e;
+        throw new Error(failed + 'the connection to the server was lost and ' + MAX_ATTEMPTS +
+          ' attempts did not get the part (' + (e.message || e) + '). Check your internet connection and download again.');
+      }
+      const response = fetched.response;
       if (!response.ok) {
-        throw new Error('Downloading part ' + (job.index + 1) + ' of the ' + job.track.type +
-          ' failed: HTTP ' + response.status + (VideoMedia.isRetriableStatus(response.status) ?
+        throw new Error(failed + 'HTTP ' + response.status + (VideoMedia.isRetriableStatus(response.status) ?
           ' (still failing after ' + MAX_ATTEMPTS + ' attempts; try again in a few minutes)' : ''));
       }
-      let buffer = await response.arrayBuffer();
+      let buffer = fetched.buffer;
       const track = job.track;
       if (job.index === 0 && track.encryption === 'detect') {
         track.encryption = isPlainMp4(buffer) ? 'none' : 'always';
@@ -258,8 +294,11 @@
       await Promise.all(workers);
     } catch (e) {
       failed = true;
+      stop.abort();
       await Promise.all(tracks.map(track => track.sink.abort()));
-      throw signal.aborted ? cancelled() : e;
+      throw userSignal.aborted ? cancelled() : e;
+    } finally {
+      userSignal.removeEventListener('abort', onCancel);
     }
     const files = [];
     for (const track of tracks) files.push(await track.sink.finish());
@@ -440,6 +479,7 @@
 
   const api = {
     fetchWithRetry,
+    fetchBuffer,
     downloadTracks,
     combine,
     importKey,
