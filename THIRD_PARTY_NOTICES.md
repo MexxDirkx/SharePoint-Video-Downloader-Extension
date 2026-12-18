@@ -14,6 +14,12 @@ by Brendan Gooden (version 1.7.1, commit 83664b2f):
   audio track of a oneDrive.transcode session
 - `downloader.js`: the retry policy and the segment download pool
 
+`mp4mux.js`, which joins the video and audio track into one MP4, is written for this
+extension and contains no code from that project; its `mux-worker.js` showed that
+SharePoint's tracks can be joined in the browser this way.
+
+No other third-party code is included. The extension ships no libraries.
+
 ```
 MIT License
 

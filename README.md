@@ -5,7 +5,7 @@ A browser extension that downloads videos and their transcripts from SharePoint,
 ## Features
 
 - Downloads the original file when the owner allows downloading
-- Otherwise downloads the stream the player uses, in the best quality, and decrypts it in the browser
+- Otherwise downloads the stream the player uses, in the best quality, decrypts it in the browser and saves it as one MP4 file
 - Saves transcripts as SRT or WebVTT subtitles (with speaker names in WebVTT)
 - Works on SharePoint and OneDrive pages and on recordings embedded in Teams
 - Shows its progress in a small panel on the page, so you can close the popup while it runs
@@ -14,7 +14,7 @@ A browser extension that downloads videos and their transcripts from SharePoint,
 ## Requirements
 
 - **Google Chrome, Microsoft Edge, Brave** or another Chromium-based browser, version 111 or newer
-- **ffmpeg** (optional). Videos usually download as two files, video and audio. ffmpeg combines them into one MP4 in a second, without re-encoding. It's also needed for the command-line options under *Advanced*, together with **yt-dlp**.
+- **ffmpeg** (optional). The extension combines video and audio into one MP4 itself. ffmpeg is only needed if that doesn't work for a video and you get two files, which it combines in a second without re-encoding, and for the command-line options under *Advanced*, together with **yt-dlp**.
 
 ### Installing ffmpeg and yt-dlp
 
@@ -66,14 +66,14 @@ Firefox is not supported. The extension uses Chrome features that Firefox doesn'
 2. Click the extension icon. The popup says whether it found the video and fills in a file name; change it if you like.
 3. Click **Download Video**. A panel appears in the bottom right corner of the page:
    - If the owner allows downloading, the original file downloads right away through your browser.
-   - Otherwise the extension downloads the best quality video and audio, decrypting them if needed, and shows its progress. When it's done, click **Save** for each file. You can close the popup in the meantime, but keep the tab open.
-4. The video and audio come as two files, `<name>.video.mp4` and `<name>.audio.m4a`. To combine them into one MP4, run the ffmpeg command shown in the panel and in the popup, in the folder where you saved the files:
+   - Otherwise the extension downloads the best quality video and audio, decrypting them if needed, combines them into one MP4 and shows its progress. When it's done, click **Save**. You can close the popup in the meantime, but keep the tab open.
+4. SharePoint streams video and audio separately. If the extension can't combine them for a video (the panel then says why), or you switched combining off in Settings, you get two files, `<name>.video.mp4` and `<name>.audio.m4a`. To combine them into one MP4, run the ffmpeg command shown in the panel and in the popup, in the folder where you saved the files:
    ```
    ffmpeg -i 'Name.video.mp4' -i 'Name.audio.m4a' -map 0:v -map 1:a -c copy 'Name.mp4'
    ```
-   Both files also play on their own, for example in VLC.
+   Both files also play on their own, for example in VLC. After a combined download the panel also has **Save as two files instead**.
 
-For long videos, choose **Settings → Save downloaded videos → Write straight to a folder I choose**. The panel then asks for a folder and writes the files there while downloading, instead of keeping them in the browser until you click Save. This works when the video page is open on its own, not when it's embedded in Teams. Files that are already in the folder are kept; new ones get a number, like `Name (1).video.mp4`.
+For long videos, choose **Settings → Save downloaded videos → Write straight to a folder I choose**. The panel then asks for a folder and writes the video there while downloading, instead of keeping it in the browser until you click Save: first the video and audio as two files, which are then combined into one MP4 and removed. During that step the folder needs free space for about twice the size of the video. This works when the video page is open on its own, not when it's embedded in Teams. Files that are already in the folder are kept; new ones get a number, like `Name (1).mp4`.
 
 ### Transcripts
 
@@ -93,6 +93,7 @@ The commands include a temporary access token (the `X-SPOPacToken` header), so r
 ## Settings
 
 - **Save downloaded videos**: keep them in the browser until you click Save (default), or write them straight to a folder you choose.
+- **Combine video and audio into one MP4 file**: on by default. Switch it off to always get the video and the audio as two files.
 - **Path to FFmpeg / Path to yt-dlp**: leave these empty if the programs are on your PATH. Otherwise enter the full path, e.g. `C:\ffmpeg\bin\ffmpeg.exe`.
 - **Download folder for command-line tools**: where the commands under *Advanced* save the video.
 - **Format commands for**: PowerShell, Command Prompt or bash/zsh (macOS, Linux, WSL). *Auto-detect* chooses PowerShell on Windows and bash/zsh elsewhere.
@@ -118,6 +119,7 @@ The commands include a temporary access token (the `X-SPOPacToken` header), so r
 - **HTTP 401 or 403 while downloading**: the player's access token expires after a while. Reload the page, play the video for a few seconds and try again.
 - **"The server is busy, retrying..."**: SharePoint throttles fast downloads. The extension waits and tries again automatically, up to eight attempts per part.
 - **The browser asks whether the site may download multiple files**: allow it. Each Save button is a separate download.
+- **"They could not be combined into one file in the browser"**: the video and audio were downloaded correctly, but in a layout the extension doesn't know how to join. Save the two files and combine them with the ffmpeg command in the panel.
 - **Save does nothing in Teams**: open the recording in SharePoint or OneDrive (*Open in browser*) and download it there.
 - **The browser runs out of memory on a very long video**: use *Write straight to a folder I choose* in Settings.
 - **"No audio track was found"** or the file has no sound: the player hadn't fetched the audio yet. Let the video play a little longer and download again.
@@ -139,7 +141,7 @@ In 2026 Microsoft changed how SharePoint delivers video, which broke command-lin
 2. **Encrypted segments served by SharePoint.** The manifest now points at segments on your SharePoint site, which only your signed-in browser can fetch. The segments are encrypted with AES-128 (DASH-SEA); the key comes from the media service with the same token.
 3. **A new streaming format.** Many videos no longer use a manifest at all. The player fetches `oneDrive.transcode` segments from a background worker and gets the AES key from the page.
 
-So the extension works inside the browser. A small script in the page records the manifest request with its token, the page's file information, and the decryption key. The extension's background worker sees the player's requests, including those from the worker. When you click **Download Video**, the extension tries the original file first. If that isn't allowed, it downloads the best quality video and audio segment by segment from the page itself, four at a time, retrying when SharePoint throttles, and decrypts them with the player's key. It doesn't decrypt or work around real DRM (Widevine, PlayReady, FairPlay).
+So the extension works inside the browser. A small script in the page records the manifest request with its token, the page's file information, and the decryption key. The extension's background worker sees the player's requests, including those from the worker. When you click **Download Video**, the extension tries the original file first. If that isn't allowed, it downloads the best quality video and audio segment by segment from the page itself, four at a time, retrying when SharePoint throttles, and decrypts them with the player's key. The stream comes as many short fragments per track, each with its own small index; the extension writes one index for both tracks and puts it in front of the samples, which makes an ordinary MP4 without re-encoding anything. It doesn't decrypt or work around real DRM (Widevine, PlayReady, FairPlay).
 
 Transcripts come from SharePoint's API for the video file (`/_api/v2.1/drives/.../items/...`), which returns a temporary link to the transcript as JSON.
 
