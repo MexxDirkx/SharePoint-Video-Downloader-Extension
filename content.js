@@ -235,14 +235,20 @@
     if (job) return { error: 'A download is already running on this page.' };
     const controller = new AbortController();
     const panel = VideoDownloader.createPanel(request.baseName);
+    // The popup gets the status at most every 400 ms; the last one always arrives, so a
+    // download that waits (a slow part, a retry) doesn't leave an older text in the popup
     let lastSent = 0;
+    let later = null;
     const status = (state, text, extra, force) => {
       panel.status(text, state === 'error');
-      const now = Date.now();
-      if (force || now - lastSent > 400) {
-        lastSent = now;
+      const report = () => {
+        lastSent = Date.now();
         send({ type: 'job', startedAt, job: Object.assign({ state, text, item: request.item || null }, extra) });
-      }
+      };
+      clearTimeout(later);
+      const wait = lastSent + 400 - Date.now();
+      if (force || wait <= 0) report();
+      else later = setTimeout(report, wait);
     };
     job = { controller };
     panel.onClose(() => controller.abort());
