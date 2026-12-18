@@ -3,6 +3,7 @@
     "name": "SharePoint Video Downloader",
     "version": "1.1",
     "description": "Download videos and transcripts from SharePoint, OneDrive and Teams recordings",
+    "minimum_chrome_version": "111",
     "permissions": [
       "activeTab",
       "storage",
