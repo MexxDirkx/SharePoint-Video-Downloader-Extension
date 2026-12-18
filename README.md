@@ -212,7 +212,7 @@ Please read these before you rely on the extension.
 - **It can save view-only videos.** When the owner of a recording has not allowed downloading, the extension can still save the stream your browser is playing for you. That it is technically possible does not mean you are permitted to keep a copy. Follow your organisation's policies, respect the wishes of the people in the recording, and only keep content you are permitted to keep. What you do with the files is your responsibility.
 - **It only works on videos you can already play** while signed in. It gives you no access to anything you cannot open yourself.
 - **It refuses DRM-protected streams** (Widevine, PlayReady, FairPlay) and tells you so.
-- **Version 1.1 has only been tested against a simulated SharePoint**, not yet in a real organisation. The simulation follows public research on how SharePoint serves video, so real recordings can differ: a video may not be found, or may come as two files instead of one MP4. Reports are very welcome, with the exact message shown.
+- **Version 1.1 has been tested on one organisation's SharePoint so far.** Other organisations can be set up differently: a video may not be found, or may come as two files instead of one MP4. Reports are very welcome, with the exact message shown.
 - **Chromium browsers only.** Chrome, Edge and Brave from version 111. Firefox and Safari are not supported, and neither is the Teams desktop app.
 - **Not in the browser stores.** You load it by hand, and organisations that block that cannot use it.
 - **Microsoft can change SharePoint at any time.** This already broke the extension once, in 2026. If it stops working, please open an issue.
