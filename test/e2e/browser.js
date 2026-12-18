@@ -60,7 +60,7 @@ function copyExtension(to) {
   }
 }
 
-// options: { bigMegabytes } for the mock server
+// options: { bigMegabytes } for the mock server, { deviceScaleFactor } for the browser
 async function launch(options) {
   const { chromium } = require('playwright-core');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'spvd-e2e-'));
@@ -76,6 +76,7 @@ async function launch(options) {
     acceptDownloads: true,
     downloadsPath: downloads,
     viewport: { width: 1100, height: 700 },
+    deviceScaleFactor: (options && options.deviceScaleFactor) || 1,
     args: [
       '--disable-extensions-except=' + extension,
       '--load-extension=' + extension,
