@@ -325,6 +325,7 @@
     const saveButtons = list => list.forEach(file =>
       panel.button('Save ' + file.filename, () => VideoDownloader.saveBlob(file.blob, file.filename)));
     if (combined) {
+      const saved = 'Saved ' + describe([combined]) + ' in the folder you chose.';
       if (!directory) {
         saveButtons([combined]);
         // The tracks are still in the browser, in case the combined file gives trouble
@@ -333,9 +334,22 @@
           saveButtons(files);
           showMuxCommand(panel, tracks, files, request);
         }, true);
+      } else {
+        // Nothing here can tell whether the combined file plays, so the two files it was
+        // made from stay in the folder until the user removes them
+        const remove = panel.button('Remove the two track files', async () => {
+          remove.remove();
+          let gone = true;
+          for (const file of files) gone = await file.remove() && gone;
+          status('done', saved + (gone ? ' The two track files were removed.' :
+            ' The two track files could not be removed; delete them yourself.') + noAudio,
+            { files: summary([combined]), muxCommand: null }, true);
+        }, true);
       }
       return {
-        text: (directory ? 'Saved ' + describe([combined]) + ' in the folder you chose.' :
+        text: (directory ? saved + ' The video and audio it was made from are still there too, as ' +
+          files.map(file => file.filename).join(' and ') + ': check that the MP4 plays, then remove them with the button ' +
+          'in the panel on the page, or delete them yourself.' :
           'Downloaded ' + describe([combined]) + '. Use the Save button in the panel on the page to store it.') + noAudio,
         files: summary([combined]),
         muxCommand: null

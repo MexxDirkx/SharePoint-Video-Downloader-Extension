@@ -247,8 +247,9 @@ test('a folder file is written in order, however the parts arrive', async () => 
   // byte ranges of a part, for combine()
   await file.open();
   assert.equal((await bytes(file.slice(2, 1, 4))).toString(), 'art ');
-  await file.remove();
+  assert.equal(await file.remove(), true);
   assert.deepEqual(directory.names(), []);
+  assert.equal(await file.remove(), true, 'already gone');
 });
 
 test('a folder file lets only a few parts run ahead of the one it waits for', async () => {
@@ -297,7 +298,7 @@ test('kept in the browser: the combined file is the new header plus ranges of th
   assert.ok((await bytes(files[1].blob)).equals(plainTrack('audio')));
 });
 
-test('written to a folder: the combined file replaces the two track files', async () => {
+test('written to a folder: the combined file is written next to the two track files, which stay until removed', async () => {
   const directory = new stream.MemoryDirectory({ 'Talk.mp4': Buffer.from('an older download') });
   const { files, plan } = await download(name => VideoDownloader.fileSink(directory, name));
   assert.deepEqual(directory.names(), ['Talk.audio.m4a', 'Talk.mp4', 'Talk.video.mp4']);
@@ -305,10 +306,16 @@ test('written to a folder: the combined file replaces the two track files', asyn
   const progress = [];
   const combined = await VideoDownloader.combine(files, plan, 'Talk.mp4', directory, live(), (done, total) => progress.push([done, total]));
   assert.deepEqual([combined.filename, combined.size, combined.saved], ['Talk (1).mp4', plan.size, true]);
-  assert.deepEqual(directory.names(), ['Talk (1).mp4', 'Talk.mp4']);
+  // nothing checks that the new file plays, so the tracks it was made from are kept
+  assert.deepEqual(directory.names(), ['Talk (1).mp4', 'Talk.audio.m4a', 'Talk.mp4', 'Talk.video.mp4']);
   assert.ok(directory.files.get('Talk (1).mp4').equals(expectedMovie()));
+  assert.ok(directory.files.get('Talk.video.mp4').equals(plainTrack('video')));
+  assert.ok(directory.files.get('Talk.audio.m4a').equals(plainTrack('audio')));
   assert.equal(directory.files.get('Talk.mp4').toString(), 'an older download');
   assert.deepEqual(progress[progress.length - 1], [plan.size, plan.size]);
+  // what the panel's "Remove the two track files" button does
+  for (const file of files) assert.equal(await file.remove(), true);
+  assert.deepEqual(directory.names(), ['Talk (1).mp4', 'Talk.mp4']);
 });
 
 test('when combining fails, the two track files stay and nothing half-written is left', async () => {

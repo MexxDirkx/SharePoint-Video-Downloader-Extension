@@ -84,7 +84,7 @@
   // for large videos). Saved with a download link when finished.
   // finish() of a sink returns the file: { filename, size, blob or saved: true } plus what
   // combine() needs: open(), slice(part, offset, length) for a byte range of a part as a
-  // Blob, and remove().
+  // Blob, and remove(), which says whether the file is gone.
   function blobSink(filename, type) {
     const parts = [];
     let size = 0;
@@ -104,7 +104,9 @@
           blob: new Blob(parts, { type }),
           async open() {},
           slice: (part, offset, length) => parts[part].slice(offset, offset + length),
-          async remove() {}
+          async remove() {
+            return true;
+          }
         };
       },
       abort() {
@@ -182,7 +184,8 @@
             if (file.size !== size) throw new Error(filename + ' changed after it was written');
           },
           slice: (part, offset, length) => file.slice(starts[part] + offset, starts[part] + offset + length),
-          remove: () => directory.removeEntry(filename).catch(() => {})
+          // true when the file is gone
+          remove: () => directory.removeEntry(filename).then(() => true, e => e.name === 'NotFoundError')
         };
       },
       async abort() {
@@ -310,8 +313,9 @@
   // parts that follow it. The samples are not read into memory:
   //  - without a directory, the result is a Blob made of the header and slices of the
   //    parts' Blobs, which only refer to data the browser already holds;
-  //  - with a directory, the ranges are copied from the track files into a new file, and
-  //    the track files are removed once that file is complete.
+  //  - with a directory, the ranges are copied from the track files into a new file. The
+  //    track files stay: nothing here can tell whether the new file plays, so removing them
+  //    (each file's remove()) is left to the user.
   // If this throws, the tracks' own files are untouched (unless the user cancelled).
   async function combine(files, plan, filename, directory, signal, onProgress) {
     if (!directory) {
@@ -355,7 +359,6 @@
       }
       throw e;
     }
-    for (const file of files) await file.remove();
     return { filename: name, size: plan.size, saved: true };
   }
 

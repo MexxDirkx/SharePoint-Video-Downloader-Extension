@@ -140,11 +140,17 @@ test('written to a folder: a large recording becomes one MP4', { skip, timeout: 
     const combined = await VideoDownloader.combine(files, VideoMux.plan(plan.tracks.map(track => track.scan)), 'Big.mp4', directory, signal);
     const after = [];
     for await (const name of directory.keys()) after.push(name);
-    return { combined: { filename: combined.filename, size: combined.size }, during: during.sort(), after: after.sort() };
+    // what the panel's "Remove the two track files" button does
+    const removed = [];
+    for (const file of files) removed.push(await file.remove());
+    const left = [];
+    for await (const name of directory.keys()) left.push(name);
+    return { combined: { filename: combined.filename, size: combined.size }, during: during.sort(), after: after.sort(), removed, left };
   }, { manifestUrl: mock.manifestUrl('01BIG'), token: mock.TOKEN }));
   report('written to a folder, download and combine', memory, (Date.now() - started) / 1000);
   assert.deepEqual(result.during.filter(name => !/crswap$/.test(name)), ['Big.audio.m4a', 'Big.video.mp4']);
-  assert.deepEqual(result.after, ['Big.mp4'], 'the two track files are gone');
+  assert.deepEqual(result.after, ['Big.audio.m4a', 'Big.mp4', 'Big.video.mp4'], 'the two track files stay next to the combined file');
+  assert.deepEqual([result.removed, result.left], [[true, true], ['Big.mp4']], 'until they are removed');
 
   await checkBig(result.combined.size, async (offset, length) => Buffer.from(await page.evaluate(async range => {
     const directory = await navigator.storage.getDirectory();
