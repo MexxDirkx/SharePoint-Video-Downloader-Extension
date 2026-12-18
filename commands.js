@@ -69,24 +69,31 @@
       /^(?:[A-Za-z]+ )?[A-Za-z0-9._~+\/=-]+$/.test(value);
   }
 
+  function count(text, character) {
+    return text.split(character).length - 1;
+  }
+
   function unsafe(shell) {
     return new Error('A value in this command contains characters that can\'t be quoted safely for ' + SHELLS[shell] + '.');
   }
 
   // Quote one argument so the shell passes it to the program unchanged, or throw when that
   // can't be guaranteed. Control characters (a line break ends the command) are never allowed.
-  //   posix:      single quotes, ' becomes '\''. Double quotes are not safe: bash and zsh
-  //               expand "!" in them, and SharePoint drive ids in the URL start with "b!".
-  //   powershell: single quotes, quote characters doubled. PowerShell also treats the
-  //               typographic quotes U+2018..U+201B as single quotes. Windows PowerShell 5.1
-  //               splits a bare "-x.y" in two and drops "--%" even when quoted.
-  //   cmd:        double quotes, the only quoting cmd.exe has. cmd still expands %NAME%
-  //               inside them, so a % must be followed by two hex digits as in a URL's %XX
-  //               escapes. That doesn't stop all expansion: "%3A%" or "%CD%" still name
-  //               variables, and defined ones (CD, DATE) are replaced, but only inside the
-  //               quoted argument, since expansion happens before cmd splits the line.
-  //               With delayed expansion on (cmd /v:on, or DelayedExpansion in the registry)
-  //               cmd also expands !NAME!; see commandLine.
+  //   posix:      single quotes, ' becomes '\''. Nothing is expanded inside single quotes.
+  //               Double quotes are not safe: bash and zsh expand "!" in them, and SharePoint
+  //               drive ids in the URL start with "b!".
+  //   powershell: single quotes, quote characters doubled. Nothing is expanded inside them.
+  //               PowerShell also treats the typographic quotes U+2018..U+201B as single
+  //               quotes. Windows PowerShell 5.1 splits a bare "-x.y" in two and drops "--%"
+  //               even when quoted.
+  //   cmd:        double quotes, the only quoting cmd.exe has. They don't stop expansion:
+  //               cmd replaces %NAME% and, with delayed expansion on (cmd /v:on, or
+  //               DelayedExpansion in the registry), !NAME!, wherever they are on the line,
+  //               and neither can be escaped at the prompt. The name is whatever text sits
+  //               between two % signs: "%3A%2F" in a URL is replaced when a variable named
+  //               3A exists, "%CD%" and "%DATE%" always are. So a command for cmd may hold
+  //               at most one % and one ! in total (one alone has no partner and stays as
+  //               it is); see commandLine. A URL with percent-escapes is refused.
   // On Windows the program splits its command line itself, where " and a backslash before
   // the closing quote are special; Windows PowerShell 5.1 passes an embedded " through
   // as is. URLs, tokens and sanitized filenames contain neither, so such values are refused.
@@ -101,7 +108,7 @@
     if (/^[A-Za-z0-9_.\/:\\-]+$/.test(arg) && !dashDot) return arg;
     if (arg.includes('"') || arg.endsWith('\\')) throw unsafe(shell);
     if (shell === 'cmd') {
-      if (/%(?![0-9A-Fa-f]{2})/.test(arg) || (arg.match(/!/g) || []).length > 1) throw unsafe(shell);
+      if (count(arg, '%') > 1 || count(arg, '!') > 1) throw unsafe(shell);
       return '"' + arg + '"';
     }
     if (arg === '--%') throw unsafe(shell);
@@ -119,6 +126,11 @@
     if (!folder) return filename;
     const separator = shell === 'posix' ? '/' : '\\';
     return folder.replace(/[\\\/]+$/, '') + separator + filename;
+  }
+
+  // ffmpeg reads an output file name that starts with "-" as an option.
+  function fileArg(path, shell) {
+    return path.startsWith('-') ? (shell === 'posix' ? './' : '.\\') + path : path;
   }
 
   // ffprobe ships next to ffmpeg, so derive its path from a configured ffmpeg path.
@@ -231,22 +243,28 @@
     return selectBestStreams(doc);
   }
 
-  // With delayed expansion on, cmd expands !NAME! anywhere on the line, also across
-  // arguments, and then treats ^ as an escape character. A SharePoint URL has one "!" (in
-  // "b!"), so a cmd line may have at most one, and no ^ next to it.
+  // cmd pairs up % signs, and with delayed expansion on ! signs, across the whole line, not
+  // per argument: in `"a%b" "c%d"` the name is `b" "c`. So a cmd line may have at most one
+  // of each. A SharePoint URL has one "!" (in "b!"). With a "!" on the line cmd also treats
+  // ^ as an escape character, so the two can't be combined.
   function commandLine(program, args, shell) {
     const line = [formatProgram(program, shell)].concat(args.map(arg => quoteArg(arg, shell))).join(' ');
-    const bangs = (line.match(/!/g) || []).length;
-    if (shell === 'cmd' && (bangs > 1 || (bangs && line.includes('^')))) throw unsafe(shell);
+    if (shell === 'cmd') {
+      const bangs = count(line, '!');
+      if (count(line, '%') > 1 || bangs > 1 || (bangs && line.includes('^'))) throw unsafe(shell);
+    }
     return line;
   }
 
   // What makes a value unusable in a command for the shell, for error messages.
-  function problemWith(value, shell) {
+  function problemWith(value, shell, setting) {
     if (/[\u0000-\u001f\u007f]/.test(value)) return 'contains a line break or another control character';
     if (shell !== 'posix' && value.includes('"')) return 'contains "';
     if (shell === 'cmd') {
-      if (/%(?![0-9A-Fa-f]{2})/.test(value)) return 'contains %';
+      if (count(value, '%') > (setting ? 0 : 1)) {
+        return 'contains ' + (setting ? '%' : 'more than one %') +
+          ' (Command Prompt replaces the text between two % signs with the variable of that name)';
+      }
       const special = ['!', '^'].find(c => value.includes(c));
       if (special) return 'contains ' + special;
     }
@@ -255,7 +273,8 @@
   }
 
   // Check a value before building commands, so a refusal names what is at fault. Settings
-  // (paths) may not contain ! or ^ for cmd at all: the command line also holds the URL's "!".
+  // (paths) may not contain %, ! or ^ for cmd at all: the command line may also hold the
+  // one % and the one "!" a URL can have.
   function checkValue(value, description, shell, setting) {
     if (!value) return;
     let ok = true;
@@ -264,11 +283,12 @@
     } catch (e) {
       ok = false;
     }
-    if (setting && shell === 'cmd' && /[!^]/.test(value)) ok = false;
+    if (setting && shell === 'cmd' && /[%!^]/.test(value)) ok = false;
     if (!ok) {
-      throw new Error(description + ' ' + problemWith(value, shell) + ', which ' + SHELLS[shell] +
+      throw new Error(description + ' ' + problemWith(value, shell, setting) + ', which ' + SHELLS[shell] +
         ' can\'t quote safely. ' + (setting ? 'Change the setting, or choose' : 'Choose') +
-        ' another terminal under "Format commands for".');
+        ' another terminal under "Format commands for"' +
+        (shell === 'cmd' ? ' (PowerShell works; typing powershell in a Command Prompt window starts it).' : '.'));
     }
   }
 
@@ -292,7 +312,7 @@
     checkSettings(options, shell);
     const command = (program, args) => commandLine(program, args, shell);
     const ffmpeg = options.ffmpegPath || 'ffmpeg';
-    const output = joinPath(options.downloadFolder, options.filename, shell);
+    const output = fileArg(joinPath(options.downloadFolder, options.filename, shell), shell);
     // ffmpeg adds the CRLF that ends a -headers value itself (with a warning)
     const input = (options.token ? ['-headers', 'X-SPOPacToken: ' + options.token] : []).concat('-i', url);
 
@@ -332,7 +352,7 @@
   function muxCommand(videoFile, audioFile, outputFile, options) {
     checkSettings({ ffmpegPath: options.ffmpegPath }, options.shell);
     return commandLine(options.ffmpegPath || 'ffmpeg', ['-i', videoFile, '-i', audioFile,
-      '-map', '0:v', '-map', '1:a', '-c', 'copy', outputFile], options.shell);
+      '-map', '0:v', '-map', '1:a', '-c', 'copy', fileArg(outputFile, options.shell)], options.shell);
   }
 
   const api = {
@@ -344,6 +364,7 @@
     detectShell,
     detectBrowser,
     quoteArg,
+    commandLine,
     formatProgram,
     joinPath,
     ffprobePathFor,
